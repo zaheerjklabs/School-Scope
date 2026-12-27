@@ -122,4 +122,17 @@ describe('Validation, RBAC, and Local Persistence DB', () => {
     expect(resetDb.schools).toHaveLength(10);
     expect(resetDb.schools.find((s) => s.schoolCode === 1)?.studentStrength).toBe(450);
   });
+
+  it('resolves DB storage to os.tmpdir() on Vercel serverless read-only environments', () => {
+    const prevVercel = process.env.VERCEL;
+    process.env.VERCEL = '1';
+    try {
+      const resolved = dbModule.resolveDbFilePath();
+      expect(resolved.startsWith(os.tmpdir())).toBe(true);
+      expect(dbModule.getSchoolsList()).toHaveLength(10);
+    } finally {
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+    }
+  });
 });

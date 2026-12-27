@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { buildInitialPdfDatabase, PDF_SCHEMES, PDF_SUBJECTS } from '@/data/pdfSeed';
 import type { FieldSurveySubmissionInput } from '@/lib/validation';
@@ -11,36 +12,65 @@ import type {
   VerificationStatus,
 } from '@/types/survey';
 
-const DB_FILE_PATH = path.join(process.cwd(), 'data', 'local-db.json');
+let memoryDbCache: SchoolScopeDatabase | null = null;
 
-function ensureDirectory() {
-  const dir = path.dirname(DB_FILE_PATH);
+function isServerlessReadOnlyEnv(): boolean {
+  const cwd = process.cwd();
+  return (
+    process.env.VERCEL === '1' ||
+    Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME) ||
+    cwd.startsWith('/var/task')
+  );
+}
+
+export function resolveDbFilePath(): string {
+  if (isServerlessReadOnlyEnv()) {
+    return path.join(os.tmpdir(), 'schoolscope', 'local-db.json');
+  }
+  return path.join(process.cwd(), 'data', 'local-db.json');
+}
+
+function ensureDirectory(filePath: string) {
+  const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
 }
 
 export function readDatabase(): SchoolScopeDatabase {
+  const dbPath = resolveDbFilePath();
   try {
-    if (fs.existsSync(DB_FILE_PATH)) {
-      const raw = fs.readFileSync(DB_FILE_PATH, 'utf-8');
+    if (fs.existsSync(dbPath)) {
+      const raw = fs.readFileSync(dbPath, 'utf-8');
       const parsed = JSON.parse(raw) as SchoolScopeDatabase;
       if (Array.isArray(parsed.schools) && parsed.schools.length > 0) {
+        memoryDbCache = parsed;
         return parsed;
       }
     }
   } catch {
-    // Fall back to clean seed initialization if local file is missing or unreadable
+    // Fall back cleanly if local file is missing or unreadable
+  }
+
+  if (memoryDbCache && Array.isArray(memoryDbCache.schools) && memoryDbCache.schools.length > 0) {
+    return memoryDbCache;
   }
 
   const seeded = buildInitialPdfDatabase();
+  memoryDbCache = seeded;
   writeDatabase(seeded);
   return seeded;
 }
 
 export function writeDatabase(db: SchoolScopeDatabase): void {
-  ensureDirectory();
-  fs.writeFileSync(DB_FILE_PATH, JSON.stringify(db, null, 2), 'utf-8');
+  memoryDbCache = db;
+  const dbPath = resolveDbFilePath();
+  try {
+    ensureDirectory(dbPath);
+    fs.writeFileSync(dbPath, JSON.stringify(db, null, 2), 'utf-8');
+  } catch {
+    // On strictly read-only serverless environments, retain updated state in memoryDbCache
+  }
 }
 
 export function getSchoolsList(): SchoolRecord[] {
